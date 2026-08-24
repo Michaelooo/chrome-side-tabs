@@ -75,7 +75,9 @@ export async function groupTabsWithAI(
           { role: 'user', content: userContent },
         ],
         temperature: 0.2,
-        max_tokens: 1024,
+        // 思考类模型（如 deepseek-v4-flash）的思考过程也计入 max_tokens，
+        // 给太小会导致正文被截断为空
+        max_tokens: 4096,
       }),
       signal: controller.signal,
     })
