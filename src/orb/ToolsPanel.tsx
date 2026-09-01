@@ -58,8 +58,11 @@ export default function ToolsPanel() {
   const [stashOpen, setStashOpen] = useState(false)
   // 助手指出来的标签。侧栏里这是列表行高亮，这里没有列表，只能自己列出来
   const [picked, setPicked] = useState<AppTab[]>([])
-  // 宿主把面板藏起来时置为 false，用来停掉后台刷新
-  const [visible, setVisible] = useState(STANDALONE)
+  // iframe 只在面板展开时才创建，挂载那一刻必然是可见的。
+  // 初值靠宿主的 postMessage 来置 true 是不可靠的：那条消息在 iframe load 时只发一次，
+  // 早于这里的 message 监听器注册就会永久丢失，标签列表再也不会加载。
+  // 宿主把面板藏起来时置为 false，用来停掉后台刷新。
+  const [visible, setVisible] = useState(true)
   const themeLoaded = useRef(false)
 
   useEffect(() => {
@@ -143,7 +146,16 @@ export default function ToolsPanel() {
   }, [cleanupOpen, stashOpen])
 
   async function doGroup(forceRefresh = false) {
-    if (grouping || windowId == null || tabs.length < 2) return
+    if (grouping) return
+    // 前置条件不满足时也要说话：静默返回会让人以为按钮是坏的
+    if (windowId == null || tabs.length === 0) {
+      setStatus('标签还没加载完，稍等一下再点')
+      return
+    }
+    if (tabs.length < 2) {
+      setStatus('当前窗口只有 1 个标签，不用整理')
+      return
+    }
     setGrouping(true)
     signalBusy(true)
     setStatus(null)
