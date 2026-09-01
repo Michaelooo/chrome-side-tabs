@@ -99,7 +99,8 @@ export async function groupTabsWithAI(
 
     console.log('[Sift] AI response:', content.slice(0, 200))
 
-    const parsed: AIGroupResponse = JSON.parse(content)
+    // 模型可能用 ```json 围栏包裹输出，先剥掉围栏再解析（同 classifyTabsForCleanup）
+    const parsed = parseJsonContent(content) as AIGroupResponse
 
     // Cache the result
     await storage.aiCache.put({
@@ -120,6 +121,7 @@ export async function groupTabsWithAI(
       return { data: null, error: 'AI 请求超时 (30s)' }
     } else {
       console.error('[Sift] AI grouping error:', err)
+      if (err instanceof SyntaxError) return { data: null, error: `AI 返回格式异常: ${(err as Error).message}` }
       return { data: null, error: `网络错误: ${(err as Error).message}` }
     }
   }
