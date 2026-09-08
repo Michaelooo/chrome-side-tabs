@@ -5,18 +5,40 @@ import { storage } from './storage'
 
 const COLOR_POOL: GroupColor[] = ['blue', 'green', 'purple', 'orange', 'cyan', 'pink', 'yellow', 'red']
 
-export const SYSTEM_PROMPT = `你是浏览器标签分组助手。用户会给你一组打开的浏览器标签（编号+标题+URL），你需要按语义和用途将它们分成几组。
+/** 一个窗口最终最多留几组。prompt 里的上限只管单次 AI 调用，这个管全局 */
+export const MAX_GROUPS = 8
 
-分组规则：
-1. 按内容主题聚类，尽量合并相似主题
-2. 最多只能分 5 组，如果主题较多则合并相近的
-3. 每组至少 2 个标签，孤立的标签放入最接近的组
-4. 组标题要简洁直观，用中文，2-6 个字
-5. 从 [blue, red, yellow, green, pink, purple, cyan, orange] 中选颜色
-6. 严格输出 JSON，不要输出任何其他内容
+export interface GroupingPromptOptions {
+  /** 本次 AI 调用允许新建的组数上限 */
+  maxGroups?: number
+  /** 规则和缓存已经定下来的组名，让 AI 优先复用而不是造同义新组 */
+  existingTitles?: string[]
+}
+
+export function buildGroupingPrompt(opts: GroupingPromptOptions = {}): string {
+  const maxGroups = opts.maxGroups ?? MAX_GROUPS
+  const existing = opts.existingTitles?.length ? opts.existingTitles.join('、') : '（暂无）'
+
+  return `你是浏览器标签分组助手。用户会给你一组打开的浏览器标签（编号+标题+URL），请按「用户正在做的哪件事」把它们分组。
+
+分组维度（唯一标准，不要用别的）：
+1. 优先按项目/需求分组。服务于同一个业务项目的标签放一组，不管它们来自哪个网站。
+   例：需求文档 + 对应的后台页面 + 相关测试工具 + 代码仓库 → 同一组
+2. 只有当一个标签不服务于任何具体项目时，才按平台归属放入通用组。
+3. 禁止按域名分组。禁止按内容类型（文档/后台/监控）分组。
+
+约束：
+1. 最多 ${maxGroups} 组
+2. 已有分组：${existing}。优先把标签放进已有组，不要新建语义重复的组
+3. 每组至少 2 个标签；孤立标签并入最接近的组
+4. 必须覆盖全部编号，每个编号只出现一次
+5. 组标题用中文 2-6 字，直接用项目/需求的名字
+6. 从 [blue, red, yellow, green, pink, purple, cyan, orange] 中选颜色
+7. 严格输出 JSON，不要输出任何其他内容
 
 输出格式：
 { "groups": [{ "title": string, "color": string, "indices": number[] }] }`
+}
 
 export function buildApiUrl(baseURL: string): string {
   let url = baseURL.trim().replace(/\/+$/, '')
@@ -35,6 +57,7 @@ export async function groupTabsWithAI(
   tabs: Array<{ index: number; title: string; url: string }>,
   config: AppConfig,
   forceRefresh = false,
+  promptOpts: GroupingPromptOptions = {},
 ): Promise<{ data: AIGroupResponse | null; error?: string }> {
   const cacheKey = await sha1Hex(tabs.map(t => t.url).sort().join('\n'))
 
@@ -70,7 +93,7 @@ export async function groupTabsWithAI(
       body: JSON.stringify({
         model: config.ai.model || 'deepseek-chat',
         messages: [
-          { role: 'system', content: SYSTEM_PROMPT },
+          { role: 'system', content: buildGroupingPrompt(promptOpts) },
           ...(config.ai.customPrompt?.trim() ? [{ role: 'system', content: config.ai.customPrompt.trim() }] : []),
           { role: 'user', content: userContent },
         ],
@@ -388,6 +411,29 @@ function mergeByTitle(groups: GroupPlanItem[]): GroupPlanItem[] {
   return [...merged.values()].map((g, i) => ({ ...g, color: COLOR_POOL[i % COLOR_POOL.length] }))
 }
 
+/**
+ * 全局组数上限。prompt 里的上限只约束单次 AI 调用，规则组和缓存组不受它管，
+ * 所以最终还要在这里兜一刀：留下最大的几组，剩下的全部并进「其他」。
+ */
+function capGroups(groups: GroupPlanItem[], maxGroups: number): GroupPlanItem[] {
+  if (groups.length <= maxGroups) return groups
+
+  const sorted = [...groups].sort((a, b) => b.urls.length - a.urls.length)
+  const kept = sorted.slice(0, maxGroups - 1).map(g => ({ ...g, urls: [...g.urls] }))
+  const overflow = sorted.slice(maxGroups - 1)
+  console.warn(`[Sift] 分组数 ${groups.length} 超过上限 ${maxGroups}，合并到「其他」:`, overflow.map(g => g.title))
+
+  const overflowUrls = overflow.flatMap(g => g.urls)
+  const others = kept.find(g => g.title === '其他')
+  if (others) {
+    for (const url of overflowUrls) if (!others.urls.includes(url)) others.urls.push(url)
+  } else {
+    kept.push({ title: '其他', color: 'blue', urls: overflowUrls, source: 'local' })
+  }
+
+  return kept.map((g, i) => ({ ...g, color: COLOR_POOL[i % COLOR_POOL.length] }))
+}
+
 export async function planGroups(
   tabs: TabInput[],
   config: AppConfig,
@@ -425,16 +471,20 @@ export async function planGroups(
   // 3. 剩下的交给 AI
   const remaining = tabs.filter(t => !assigned.has(t.url))
   if (remaining.length === 0) {
-    return { groups: mergeByTitle(out), aiTabCount: 0 }
+    return { groups: capGroups(mergeByTitle(out), MAX_GROUPS), aiTabCount: 0 }
   }
 
+  // 已有组名一并交给 AI，否则它看不到规则/缓存定下的组，会造出同义的新组
   const reindexed = remaining.map((t, i) => ({ index: i, title: t.title, url: t.url }))
-  const { data, error } = await groupTabsWithAI(reindexed, config, true)
+  const { data, error } = await groupTabsWithAI(reindexed, config, true, {
+    maxGroups: Math.max(2, MAX_GROUPS - out.length),
+    existingTitles: [...new Set(out.map(g => g.title))],
+  })
 
   if (!data) {
     // 4. AI 不可用：剩余标签走本地聚类，已经算好的规则/缓存分组照常保留
     const local = clusterLocally(remaining)
-    return { groups: mergeByTitle([...out, ...local]), aiTabCount: remaining.length, error }
+    return { groups: capGroups(mergeByTitle([...out, ...local]), MAX_GROUPS), aiTabCount: remaining.length, error }
   }
 
   const aiGroups: GroupPlanItem[] = data.groups
@@ -446,14 +496,20 @@ export async function planGroups(
       source: 'ai' as const,
     }))
 
-  // AI 漏掉的标签不能凭空消失，兜到"其他"
+  // AI 漏掉的标签不能凭空消失，兜到"其他"。出现漏标就是 prompt 没被遵守，打日志好排查
   const covered = new Set(aiGroups.flatMap(g => g.urls))
-  const missed = remaining.filter(t => !covered.has(t.url))
+  const missed = remaining
+    .map((tab, index) => ({ tab, index }))
+    .filter(({ tab }) => !covered.has(tab.url))
   if (missed.length > 0) {
-    aiGroups.push({ title: '其他', color: 'blue', urls: missed.map(t => t.url), source: 'local' })
+    console.warn(
+      `[Sift] AI 未覆盖 ${missed.length}/${remaining.length} 个标签，兜进「其他」:`,
+      missed.map(m => `[${m.index}] ${m.tab.title}`),
+    )
+    aiGroups.push({ title: '其他', color: 'blue', urls: missed.map(m => m.tab.url), source: 'local' })
   }
 
-  const merged = mergeByTitle([...out, ...aiGroups])
+  const merged = capGroups(mergeByTitle([...out, ...aiGroups]), MAX_GROUPS)
   await writeAssignments(merged, config.ai.model)
   return { groups: merged, aiTabCount: remaining.length }
 }

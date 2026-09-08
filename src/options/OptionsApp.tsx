@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { storage } from '../lib/storage'
-import { SYSTEM_PROMPT } from '../lib/ai-client'
+import { buildGroupingPrompt } from '../lib/ai-client'
 import { PERMISSION_LABEL, PERMISSION_REASON } from '../lib/permissions'
 import type { OptionalPermission } from '../lib/permissions'
 import { exportBackup, downloadBackup, importBackup } from '../lib/backup'
@@ -241,7 +241,7 @@ export function OptionsApp() {
                 {/* 内置提示词是只读参考，平时不该占掉半屏 */}
                 <details style={css.details}>
                   <summary style={css.summary}>查看内置系统提示词（不可修改）</summary>
-                  <pre style={css.promptDisplay}>{SYSTEM_PROMPT}</pre>
+                  <pre style={css.promptDisplay}>{buildGroupingPrompt()}</pre>
                 </details>
               </Block>
             </>
