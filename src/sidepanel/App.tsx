@@ -388,7 +388,7 @@ export default function App() {
             style={{ color: grouping ? '#6366f1' : 'var(--t-text-muted)' }}
             onMouseEnter={e => (e.currentTarget.style.background = 'var(--t-bg-hover)')}
             onMouseLeave={e => (e.currentTarget.style.background = '')}
-            title="AI 整理（只把没见过的标签送给 AI；按住 Shift 点击可忽略缓存重算）"
+            title="AI 整理（按项目分组；按住 Shift 点击会忽略上次的组名重新命名）"
           >
             {grouping ? (
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="animate-spin">

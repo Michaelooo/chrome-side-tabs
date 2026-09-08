@@ -71,7 +71,7 @@ export async function loadGroups(windowId: number): Promise<VirtualGroup[]> {
   return cleaned
 }
 
-/** 规则先行 → 复用缓存 → 只把没见过的标签送给 AI → 失败时本地聚类兜底 */
+/** 规则先行 → 其余全部交给 AI（带上次组名作命名参考） → 失败时本地聚类兜底 */
 export async function runGrouping(
   tabs: AppTab[],
   windowId: number,

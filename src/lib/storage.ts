@@ -75,6 +75,7 @@ export const storage = {
         if (list.length > 50) list.length = 50 // LRU cap
         return localSet(KEYS.aiCache, list)
       }),
+    clear: () => localSet<AIGroupingCache[]>(KEYS.aiCache, []),
   },
   groups: {
     get: (windowId: number) =>

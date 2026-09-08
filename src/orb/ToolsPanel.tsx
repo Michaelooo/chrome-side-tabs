@@ -290,7 +290,7 @@ export default function ToolsPanel() {
           onClick={e => doGroup(e.shiftKey)}
           busy={grouping}
           label={grouping ? '整理中' : 'AI 整理'}
-          title="按语义整理成标签组，结果直接落到浏览器标签栏（按住 Shift 点击可忽略缓存重算）"
+          title="按项目整理成标签组，结果直接落到浏览器标签栏（按住 Shift 点击会忽略上次的组名重新命名）"
           icon={
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M9.5 2l.5 4 4 .5-4 .5-.5 4-.5-4-4-.5 4-.5z" /><path d="M18 8l.5 2 2 .5-2 .5-.5 2-.5-2-2-.5 2-.5z" /><path d="M13 16l.5 3 3 .5-3 .5-.5 3-.5-3-3-.5 3-.5z" />

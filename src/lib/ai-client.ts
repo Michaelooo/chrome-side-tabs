@@ -1,6 +1,5 @@
 import type { AppConfig, GroupColor } from '../types/entities'
 import type { AIGroupResponse } from '../types/ai'
-import { sha1Hex } from './hash'
 import { storage } from './storage'
 
 const COLOR_POOL: GroupColor[] = ['blue', 'green', 'purple', 'orange', 'cyan', 'pink', 'yellow', 'red']
@@ -56,20 +55,8 @@ export function buildApiUrl(baseURL: string): string {
 export async function groupTabsWithAI(
   tabs: Array<{ index: number; title: string; url: string }>,
   config: AppConfig,
-  forceRefresh = false,
   promptOpts: GroupingPromptOptions = {},
 ): Promise<{ data: AIGroupResponse | null; error?: string }> {
-  const cacheKey = await sha1Hex(tabs.map(t => t.url).sort().join('\n'))
-
-  // Check cache first
-  if (!forceRefresh) {
-    const cached = await storage.aiCache.get(cacheKey)
-    if (cached) {
-      console.log('[Sift] AI cache hit for key:', cacheKey.slice(0, 8))
-      return { data: mapCachedResult(cached.result, tabs) }
-    }
-  }
-
   if (!config.ai.enabled || !config.ai.apiKey || !config.ai.baseURL) {
     console.warn('[Sift] AI not configured:', { enabled: config.ai.enabled, hasKey: !!config.ai.apiKey, hasURL: !!config.ai.baseURL })
     return { data: null, error: 'AI 未配置，请先在设置页填写 API 信息' }
@@ -124,19 +111,6 @@ export async function groupTabsWithAI(
 
     // 模型可能用 ```json 围栏包裹输出，先剥掉围栏再解析（同 classifyTabsForCleanup）
     const parsed = parseJsonContent(content) as AIGroupResponse
-
-    // Cache the result
-    await storage.aiCache.put({
-      key: cacheKey,
-      result: parsed.groups.map(g => ({
-        title: g.title,
-        color: g.color,
-        urls: g.indices.map(i => tabs[i]?.url).filter(Boolean) as string[],
-      })),
-      model: config.ai.model,
-      createdAt: Date.now(),
-    })
-
     return { data: parsed }
   } catch (err) {
     if ((err as Error).name === 'AbortError') {
@@ -243,21 +217,7 @@ export async function classifyTabsForCleanup(
   }
 }
 
-function mapCachedResult(
-  result: Array<{ title: string; color: string; urls: string[] }>,
-  tabs: Array<{ index: number; title: string; url: string }>,
-): AIGroupResponse {
-  const urlToIndex = new Map(tabs.map(t => [t.url, t.index]))
-  return {
-    groups: result.map(g => ({
-      title: g.title,
-      color: g.color,
-      indices: g.urls.map(u => urlToIndex.get(u)).filter((i): i is number => i !== undefined),
-    })),
-  }
-}
-
-// --- 分组编排：规则 → 缓存 → AI → 本地聚类 ---
+// --- 分组编排：规则 → AI（带上次组名作参考） → 本地聚类 ---
 
 export interface TabInput {
   index: number
@@ -269,7 +229,7 @@ export interface GroupPlanItem {
   title: string
   color: GroupColor
   urls: string[]
-  source: 'rule' | 'cache' | 'ai' | 'local'
+  source: 'rule' | 'ai' | 'local'
 }
 
 export interface GroupPlan {
@@ -279,8 +239,9 @@ export interface GroupPlan {
   error?: string
 }
 
-// 缓存整份 URL→分组 的映射，而不是"这批标签的哈希"。
-// 原来的做法只要开/关任意一个标签就整体失效，命中率接近 0。
+// 上次 AI 分出来的组，只用来给下次分组提供组名参考，保持命名稳定。
+// 曾经它是 URL→分组 的决定性映射（命中就不进 AI），但那样会把 OCTO 这类
+// 跨项目的通用工具永久钉在第一次归到的项目上，所以降级成纯参考。
 const ASSIGNMENT_CACHE_KEY = 'url-assignments'
 
 function toRegex(pattern: string): RegExp | null {
@@ -372,21 +333,15 @@ export function clusterLocally(tabs: TabInput[]): GroupPlanItem[] {
   }))
 }
 
-async function readAssignments(): Promise<Map<string, { title: string; color: GroupColor }>> {
+async function readCachedTitles(): Promise<string[]> {
   const cached = await storage.aiCache.get(ASSIGNMENT_CACHE_KEY)
-  const map = new Map<string, { title: string; color: GroupColor }>()
-  if (!cached) return map
-  for (const group of cached.result) {
-    for (const url of group.urls) {
-      map.set(url, { title: group.title, color: normalizeColor(group.color) })
-    }
-  }
-  return map
+  if (!cached) return []
+  return [...new Set(cached.result.map(g => g.title))]
 }
 
 async function writeAssignments(groups: GroupPlanItem[], model: string): Promise<void> {
   // 只缓存 AI 的判断结果。规则是每次现算的，本地聚类没有复用价值。
-  const worth = groups.filter(g => g.source === 'ai' || g.source === 'cache')
+  const worth = groups.filter(g => g.source === 'ai')
   if (worth.length === 0) return
   await storage.aiCache.put({
     key: ASSIGNMENT_CACHE_KEY,
@@ -452,37 +407,22 @@ export async function planGroups(
     out.push({ title: rule.title, color: rule.color, urls: hits.map(t => t.url), source: 'rule' })
   }
 
-  // 2. 复用上次 AI 给出的 URL→分组 映射，只有没见过的标签才需要重新问
-  if (!opts.forceRefresh) {
-    const cache = await readAssignments()
-    const byTitle = new Map<string, GroupPlanItem>()
-    for (const t of tabs) {
-      if (assigned.has(t.url)) continue
-      const hit = cache.get(t.url)
-      if (!hit) continue
-      assigned.add(t.url)
-      const group = byTitle.get(hit.title) ?? { title: hit.title, color: hit.color, urls: [], source: 'cache' as const }
-      group.urls.push(t.url)
-      byTitle.set(hit.title, group)
-    }
-    out.push(...byTitle.values())
-  }
-
-  // 3. 剩下的交给 AI
+  // 2. 没被规则吃掉的全部交给 AI。上次的组名只作为参考喂进 prompt，不决定归属，
+  //    这样通用工具能跟着当前在做的项目走，组名又不会每次都变。
   const remaining = tabs.filter(t => !assigned.has(t.url))
   if (remaining.length === 0) {
     return { groups: capGroups(mergeByTitle(out), MAX_GROUPS), aiTabCount: 0 }
   }
 
-  // 已有组名一并交给 AI，否则它看不到规则/缓存定下的组，会造出同义的新组
+  const cachedTitles = opts.forceRefresh ? [] : await readCachedTitles()
   const reindexed = remaining.map((t, i) => ({ index: i, title: t.title, url: t.url }))
-  const { data, error } = await groupTabsWithAI(reindexed, config, true, {
+  const { data, error } = await groupTabsWithAI(reindexed, config, {
     maxGroups: Math.max(2, MAX_GROUPS - out.length),
-    existingTitles: [...new Set(out.map(g => g.title))],
+    existingTitles: [...new Set([...out.map(g => g.title), ...cachedTitles])],
   })
 
   if (!data) {
-    // 4. AI 不可用：剩余标签走本地聚类，已经算好的规则/缓存分组照常保留
+    // 3. AI 不可用：剩余标签走本地聚类，规则分组照常保留
     const local = clusterLocally(remaining)
     return { groups: capGroups(mergeByTitle([...out, ...local]), MAX_GROUPS), aiTabCount: remaining.length, error }
   }
@@ -512,30 +452,4 @@ export async function planGroups(
   const merged = capGroups(mergeByTitle([...out, ...aiGroups]), MAX_GROUPS)
   await writeAssignments(merged, config.ai.model)
   return { groups: merged, aiTabCount: remaining.length }
-}
-
-// Fallback: group by domain
-export function groupTabsByDomain(
-  tabs: Array<{ index: number; title: string; url: string }>,
-): AIGroupResponse {
-  const domainMap = new Map<string, number[]>()
-  tabs.forEach(t => {
-    try {
-      const domain = new URL(t.url).hostname || 'other'
-      if (!domainMap.has(domain)) domainMap.set(domain, [])
-      domainMap.get(domain)!.push(t.index)
-    } catch {
-      if (!domainMap.has('other')) domainMap.set('other', [])
-      domainMap.get('other')!.push(t.index)
-    }
-  })
-
-  const colors = ['blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange']
-  const groups = Array.from(domainMap.entries()).map(([domain, indices], i) => ({
-    title: domain,
-    color: colors[i % colors.length],
-    indices,
-  }))
-
-  return { groups }
 }

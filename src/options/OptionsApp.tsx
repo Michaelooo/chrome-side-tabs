@@ -244,6 +244,8 @@ export function OptionsApp() {
                   <pre style={css.promptDisplay}>{buildGroupingPrompt()}</pre>
                 </details>
               </Block>
+
+              <GroupingCacheSection />
             </>
           )}
 
@@ -454,6 +456,28 @@ function PermissionsSection() {
           <span style={css.hint}>{PERMISSION_REASON[p]}</span>
         </label>
       ))}
+    </Block>
+  )
+}
+
+// --- 分组缓存 ---
+function GroupingCacheSection() {
+  const [status, setStatus] = useState<string | null>(null)
+
+  async function doClear() {
+    await storage.aiCache.clear()
+    setStatus('已清除，下次整理会完全重新命名')
+  }
+
+  return (
+    <Block
+      title="分组缓存"
+      desc="上次分出来的组名会被记住，作为下次分组的命名参考，避免同一批标签每次叫法都不一样。它只影响命名，不决定标签归到哪个组。"
+    >
+      <div style={{ display: 'flex', gap: 8 }}>
+        <button style={css.ruleAdd} onClick={doClear}>清除分组缓存</button>
+      </div>
+      {status && <span style={{ ...css.hint, color: '#22c55e' }}>{status}</span>}
     </Block>
   )
 }
