@@ -13,7 +13,7 @@ const DEFAULT_CONFIG: AppConfig = {
   grouping: { rules: [] },
   suspend: { enabled: false, idleMinutes: 90, whitelist: [] },
   stash: { autoEnabled: false, autoDays: 7 },
-  ui: { theme: 'dark', density: 'comfortable', mode: 'sidepanel' },
+  ui: { theme: 'dark', density: 'comfortable', mode: 'sidepanel', orbTop: 0.5 },
 }
 
 // 通用 get/set for chrome.storage.local

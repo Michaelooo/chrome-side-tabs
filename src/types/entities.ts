@@ -77,5 +77,11 @@ export interface AppConfig {
   grouping: { rules: GroupingRule[] }
   suspend: { enabled: boolean; idleMinutes: number; whitelist: string[] }
   stash: { autoEnabled: boolean; autoDays: number }
-  ui: { theme: 'dark' | 'light' | 'system'; density: 'comfortable' | 'compact'; mode: UIMode }
+  ui: {
+    theme: 'dark' | 'light' | 'system'
+    density: 'comfortable' | 'compact'
+    mode: UIMode
+    /** 把手在视口中的垂直位置，0..1 的比例。存比例而不是像素，换窗口大小后不会跑到屏幕外 */
+    orbTop: number
+  }
 }
