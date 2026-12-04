@@ -3,6 +3,7 @@ import { storage } from './storage'
 import { v4 as uuid } from 'uuid'
 
 export async function saveSession(name: string, tabs: AppTab[], groups: VirtualGroup[]): Promise<Session> {
+  const urls = new Map(tabs.map(t => [t.id, t.url]))
   const session: Session = {
     id: uuid(),
     name,
@@ -12,7 +13,7 @@ export async function saveSession(name: string, tabs: AppTab[], groups: VirtualG
       title: g.title,
       color: g.color,
       source: g.source,
-      tabUrls: g.tabIds.map(id => tabs.find(t => t.id === id)?.url).filter(Boolean) as string[],
+      tabUrls: g.tabIds.map(id => urls.get(id)).filter(Boolean) as string[],
     })),
   }
   await storage.sessions.add(session)

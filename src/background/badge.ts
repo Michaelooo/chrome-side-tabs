@@ -21,7 +21,7 @@ export function initBadge() {
   chrome.action.setBadgeBackgroundColor({ color: '#6366f1' })
   chrome.action.setBadgeTextColor?.({ color: '#ffffff' })
 
-  // 标签事件已经由 tab-watcher 的 refreshWindow 带着刷新，
+  // 标签事件已经由 tab-watcher 带着刷新，
   // 这里只补它没覆盖的：分组本身的增删改会直接改变未分组数量
   const groupEvents = [
     chrome.tabGroups.onCreated,

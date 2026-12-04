@@ -5,7 +5,6 @@ const KEYS = {
   sessions: 'sessions',
   aiCache: 'ai_cache',
   groups: 'groups',
-  tabsSnapshot: 'tabs_snapshot',
 } as const
 
 const DEFAULT_CONFIG: AppConfig = {
@@ -24,16 +23,6 @@ async function localGet<T>(key: string): Promise<T | null> {
 
 async function localSet<T>(key: string, value: T): Promise<void> {
   await chrome.storage.local.set({ [key]: value })
-}
-
-// 通用 get/set for chrome.storage.session
-async function sessionGet<T>(key: string): Promise<T | null> {
-  const result = await chrome.storage.session.get(key)
-  return (result[key] as T) ?? null
-}
-
-async function sessionSet<T>(key: string, value: T): Promise<void> {
-  await chrome.storage.session.set({ [key]: value })
 }
 
 // 配置结构会随版本增加字段，旧的存储里可能整段缺失。
@@ -85,16 +74,6 @@ export const storage = {
         const map = all ?? {}
         map[windowId] = groups
         return localSet(KEYS.groups, map)
-      }),
-  },
-  tabsSnapshot: {
-    get: (windowId: number) =>
-      sessionGet<Record<number, unknown>>(KEYS.tabsSnapshot).then(m => m?.[windowId] ?? null),
-    set: (windowId: number, tabs: unknown) =>
-      sessionGet<Record<number, unknown>>(KEYS.tabsSnapshot).then(map => {
-        const m = map ?? {}
-        m[windowId] = tabs
-        return sessionSet(KEYS.tabsSnapshot, m)
       }),
   },
 }

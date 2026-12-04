@@ -192,7 +192,7 @@ function buildCleanupCandidates(tabs: AppTab[], idleThresholdMinutes: number): C
 function compactCleanupItems(items: CleanupItem[]) {
   const closeItems = items.filter(item => item.decision === 'close')
   const unsureItems = items.filter(item => item.decision === 'unsure').slice(0, 5)
-  return closeItems.length > 0 ? [...closeItems, ...unsureItems] : unsureItems
+  return [...closeItems, ...unsureItems]
 }
 
 /** 挑出清理候选并交给 AI 判断。AI 不可用时候选仍然返回，标成「不确定」让用户自己看 */
@@ -224,12 +224,6 @@ export async function buildCleanupItems(tabs: AppTab[]): Promise<{ items: Cleanu
         aiReason: decision?.reason ?? 'AI 未建议关闭，默认保留',
         selected: decision?.decision === 'close',
       }
-    }).sort((a, b) => {
-      if (a.decision === 'close' && b.decision !== 'close') return -1
-      if (a.decision !== 'close' && b.decision === 'close') return 1
-      if (a.decision === 'unsure' && b.decision === 'keep') return -1
-      if (a.decision === 'keep' && b.decision === 'unsure') return 1
-      return 0
     })
 
     return { items: compactCleanupItems(items) }

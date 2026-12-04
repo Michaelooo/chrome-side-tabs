@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { queryTabsInWindow } from '../lib/tab-manager'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import type { AppTab, VirtualGroup, GroupColor } from '../types/entities'
 import { stash, stashAndClose } from '../lib/stash'
 import Assistant from './Assistant'
@@ -77,25 +78,7 @@ export default function App() {
   const refreshTabs = useCallback(async () => {
     try {
       const currentWin = await chrome.windows.getCurrent()
-      const chromeTabs = await chrome.tabs.query({ windowId: currentWin.id })
-      const appTabs: AppTab[] = chromeTabs
-        .filter(t => t.id != null)
-        .map(t => ({
-          id: t.id!,
-          windowId: t.windowId,
-          index: t.index,
-          title: t.title ?? '',
-          url: t.url ?? '',
-          favIconUrl: t.favIconUrl,
-          active: t.active,
-          pinned: t.pinned,
-          audible: t.audible,
-          discarded: t.discarded ?? false,
-          muted: t.mutedInfo?.muted ?? false,
-          splitViewId: t.splitViewId,
-          lastAccessed: t.lastAccessed ?? Date.now(),
-        }))
-      setTabs(appTabs)
+      setTabs(await queryTabsInWindow(currentWin.id!))
       setOrigins(await provenance.getAll())
       setError(null)
     } catch (err) {
@@ -315,17 +298,17 @@ export default function App() {
   }
 
   // Filtered tabs for search
-  const filteredTabs = searchQuery
+  const filteredTabs = useMemo(() => searchQuery
     ? tabs.filter(t =>
         t.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
         t.url.toLowerCase().includes(searchQuery.toLowerCase())
       )
-    : tabs
+    : tabs, [searchQuery, tabs])
 
   // 来源链路视图：按 openerTabId 串成树，摊平后渲染
-  const treeNodes = viewMode === 'tree'
+  const treeNodes = useMemo(() => viewMode === 'tree'
     ? flattenTree(buildTabTree(filteredTabs, origins), collapsedNodes)
-    : []
+    : [], [viewMode, filteredTabs, origins, collapsedNodes])
 
   // 同 URL 的标签数，用来在行内标 ×N 角标
   const dupCount = new Map<string, number>()
@@ -337,12 +320,13 @@ export default function App() {
     if (t.url && !dupFirstId.has(t.url)) dupFirstId.set(t.url, t.id)
   }
 
+  const members = useMemo(() => resolveGroupMembers(groups, filteredTabs), [groups, filteredTabs])
   // 键盘导航要走和界面一致的顺序
   const visibleTabs: AppTab[] = viewMode === 'tree'
     ? treeNodes.map(n => n.tab)
     : groups.length > 0
       ? (() => {
-          const { groupMembers, ungrouped } = resolveGroupMembers(groups, filteredTabs)
+          const { groupMembers, ungrouped } = members
           const out = [...ungrouped]
           for (const g of groups) {
             if (g.collapsed) continue
@@ -534,7 +518,7 @@ export default function App() {
           <GroupedTabList
             groups={groups}
             setGroups={setGroups}
-            tabs={filteredTabs}
+            members={members}
             onActivate={activateTab}
             onClose={closeTab}
             onPin={pinTab}
@@ -969,13 +953,13 @@ const GROUP_ACCENT: Record<GroupColor, string> = {
 
 // --- Grouped Tab List ---
 function GroupedTabList({
-  groups, setGroups, tabs, onActivate, onClose, onPin, onCloseOthers, mouseY,
+  groups, setGroups, members, onActivate, onClose, onPin, onCloseOthers, mouseY,
   onStash, onToggleMute, onToggleFocus, focusGroupId,
   dupCount, dupFirstId, onMergeDuplicates, selectedId, highlightedIds,
 }: {
   groups: VirtualGroup[]
   setGroups: React.Dispatch<React.SetStateAction<VirtualGroup[]>>
-  tabs: AppTab[]
+  members: ReturnType<typeof resolveGroupMembers>
   onActivate: (id: number) => void
   onClose: (id: number) => void
   onPin: (id: number) => void
@@ -991,7 +975,7 @@ function GroupedTabList({
   selectedId?: number
   highlightedIds: Set<number>
 }) {
-  const { groupMembers, ungrouped: ungroupedTabs } = resolveGroupMembers(groups, tabs)
+  const { groupMembers, ungrouped: ungroupedTabs } = members
 
   function toggleGroup(groupId: string) {
     setGroups(prev => prev.map(g =>

@@ -19,38 +19,41 @@ async function readAll(): Promise<Record<number, TabOrigin>> {
   return (result[KEY] as Record<number, TabOrigin>) ?? {}
 }
 
-async function writeAll(map: Record<number, TabOrigin>): Promise<void> {
-  await chrome.storage.session.set({ [KEY]: map })
+// The background service worker owns all writes to this session key.
+// Queue mutations in event order, including lookups that can finish out of order.
+let pendingWrite = Promise.resolve()
+function updateOrigins(mutate: (map: Record<number, TabOrigin>) => Promise<void> | void) {
+  const write = pendingWrite.then(async () => {
+    const map = await readAll()
+    await mutate(map)
+    await chrome.storage.session.set({ [KEY]: map })
+  })
+  pendingWrite = write.catch(() => {})
+  return write
 }
 
 export const provenance = {
   getAll: readAll,
 
   async record(tab: chrome.tabs.Tab): Promise<void> {
-    if (tab.id == null) return
-    const map = await readAll()
-    const entry: TabOrigin = { tabId: tab.id, createdAt: Date.now() }
-
-    if (tab.openerTabId != null) {
-      entry.openerTabId = tab.openerTabId
-      try {
-        const opener = await chrome.tabs.get(tab.openerTabId)
-        entry.openerTitle = opener.title
-        entry.openerUrl = opener.url
-      } catch {
-        // 来源标签已经没了，只保留 id
+    const tabId = tab.id
+    if (tabId == null) return
+    const entry: TabOrigin = { tabId, createdAt: Date.now() }
+    await updateOrigins(async map => {
+      if (tab.openerTabId != null) {
+        entry.openerTabId = tab.openerTabId
+        try {
+          const opener = await chrome.tabs.get(tab.openerTabId)
+          entry.openerTitle = opener.title
+          entry.openerUrl = opener.url
+        } catch { /* Keep the opener ID when its tab has already closed. */ }
       }
-    }
-
-    map[tab.id] = entry
-    await writeAll(map)
+      map[tabId] = entry
+    })
   },
 
-  async forget(tabId: number): Promise<void> {
-    const map = await readAll()
-    if (!(tabId in map)) return
-    delete map[tabId]
-    await writeAll(map)
+  forget(tabId: number): Promise<void> {
+    return updateOrigins(map => { delete map[tabId] })
   },
 }
 
@@ -73,52 +76,56 @@ export function buildTabTree(tabs: AppTab[], origins: Record<number, TabOrigin>)
   }
 
   const roots: TabNode[] = []
-  for (const tab of tabs) {
-    const node = nodes.get(tab.id)!
-    const openerId = origins[tab.id]?.openerTabId
-    const parent = openerId != null ? nodes.get(openerId) : undefined
+  // Each node still lacks its own parent when visited. Adding its edge closes
+  // a cycle exactly when the proposed parent is already in its component.
+  const representatives = new Map<TabNode, TabNode>()
+  function rootOf(node: TabNode): TabNode {
+    let parent = representatives.get(node)
+    while (parent) {
+      const next = representatives.get(parent) ?? parent
+      representatives.set(node, next)
+      node = next
+      parent = representatives.get(node)
+    }
+    return node
+  }
 
-    if (parent && parent !== node && !isDescendant(parent, node)) {
+  for (const node of nodes.values()) {
+    const opener = node.origin?.openerTabId
+    const parent = opener == null ? undefined : nodes.get(opener)
+    const root = parent && rootOf(parent)
+    if (parent && root && root !== node) {
       parent.children.push(node)
+      representatives.set(node, root)
     } else {
       roots.push(node)
     }
   }
 
-  // 深度在挂完树之后统一算，顺便保证子节点按标签顺序排列
-  const assignDepth = (node: TabNode, depth: number) => {
-    node.depth = depth
-    node.children.sort((a, b) => a.tab.index - b.tab.index)
-    for (const child of node.children) assignDepth(child, depth + 1)
-  }
   roots.sort((a, b) => a.tab.index - b.tab.index)
-  for (const root of roots) assignDepth(root, 0)
-
+  const queue = [...roots]
+  for (const node of queue) {
+    if (node.children.length > 1) node.children.sort((a, b) => a.tab.index - b.tab.index)
+    for (const child of node.children) {
+      child.depth = node.depth + 1
+      queue.push(child)
+    }
+  }
   return roots
 }
 
-function isDescendant(candidate: TabNode, ancestor: TabNode): boolean {
-  for (const child of ancestor.children) {
-    if (child === candidate || isDescendant(candidate, child)) return true
-  }
-  return false
-}
-
-// 把树摊平成渲染用的线性列表，同时支持按节点折叠
 export function flattenTree(roots: TabNode[], collapsed: Set<number>): TabNode[] {
   const out: TabNode[] = []
-  const walk = (node: TabNode) => {
+  const stack = [...roots].reverse()
+  while (stack.length) {
+    const node = stack.pop()!
     out.push(node)
-    if (collapsed.has(node.tab.id)) return
-    for (const child of node.children) walk(child)
+    if (collapsed.has(node.tab.id)) continue
+    for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i])
   }
-  for (const root of roots) walk(root)
   return out
 }
 
-// 收集一个节点及其所有后代的 tabId，用于"关闭整条链路"
 export function collectSubtreeIds(node: TabNode): number[] {
-  const out = [node.tab.id]
-  for (const child of node.children) out.push(...collectSubtreeIds(child))
-  return out
+  return flattenTree([node], new Set()).map(child => child.tab.id)
 }

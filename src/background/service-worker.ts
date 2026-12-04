@@ -1,7 +1,7 @@
-import { initTabWatcher, refreshCurrentWindow } from './tab-watcher'
+import { initTabWatcher } from './tab-watcher'
 import { initSuspendManager } from './suspend-manager'
 import { initStashManager } from './stash-manager'
-import { initBadge } from './badge'
+import { initBadge, refreshBadge } from './badge'
 import { applyCurrentMode } from '../lib/mode'
 import { storage } from '../lib/storage'
 import { logger } from '../lib/logger'
@@ -20,12 +20,12 @@ chrome.runtime.onInstalled.addListener((details) => {
     chrome.tabs.create({ url: chrome.runtime.getURL('onboarding.html') })
   }
 
-  refreshCurrentWindow()
+  refreshBadge()
 })
 
 chrome.runtime.onStartup.addListener(() => {
   applyCurrentMode()
-  refreshCurrentWindow()
+  refreshBadge()
 })
 
 // 浮球面板要按窗口读写分组，必须知道自己嵌在哪个窗口里。
