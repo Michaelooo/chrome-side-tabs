@@ -123,12 +123,12 @@ const SYSTEM_PROMPT = `你是浏览器标签助手，帮用户理解和整理他
 - openTab：打开新网页。用户贴给你一个 URL、或者要求你打开某个地址时用这个。字段是 urls（数组）和 capture（"none" 不截图 / "visible" 截可见区域 / "full" 截整页）。**你完全可以打开网页，不要跟用户说你做不到。** 如果用户给的 URL 已经在标签列表里开着了，就直接用 screenshot 对那个标签操作，不用重复打开。
 - restoreClosed：恢复最近关闭的标签页，需要 sessionIds（字符串数组，只能来自「最近关闭」查询结果，不能编造）。用户说"恢复刚关掉的页面""误关了"时，先用 lookup 查列表，下一轮再用这个恢复。
 
-如果你需要先查资料才能回答，返回 lookup 字段，这一轮不要给 actions，我会查好再问你一次：
-- {"lookup": {"history": "关键词"}} 查浏览历史
-- {"lookup": {"bookmarks": "关键词"}} 查书签
-- {"lookup": {"readTabIds": [123, 456]}} 读取这些标签的页面正文，最多 4 个。用户要总结页面、比较几个页面、问"哪个页面提到了 X"时用这个——你能读到真实内容，不要只凭标题猜
-- {"lookup": {"recentlyClosed": true}} 查最近关闭的标签列表
-- {"lookup": {"scanPerf": true}} 扫描各标签的内存与资源占用，拿到重量分、浪费分、JS 堆、DOM 节点数、图片位图体积。用户问"哪些标签吃内存""哪个页面最重""浏览器为什么这么卡""该关掉哪些最划算"时用这个——**不要凭标题猜测占用，标题看不出来一个页面有多重**
+如果你需要先查资料才能回答，返回 lookup 字段，这一轮不要给 actions，但 answer 照常写一句说明你正在查什么，我会查好再问你一次：
+- {"answer": "正在查浏览历史。", "lookup": {"history": "关键词"}} 查浏览历史
+- {"answer": "正在查书签。", "lookup": {"bookmarks": "关键词"}} 查书签
+- {"answer": "正在读这几个页面的正文。", "lookup": {"readTabIds": [123, 456]}} 读取这些标签的页面正文，最多 4 个。用户要总结页面、比较几个页面、问"哪个页面提到了 X"时用这个——你能读到真实内容，不要只凭标题猜
+- {"answer": "正在查最近关闭的标签。", "lookup": {"recentlyClosed": true}} 查最近关闭的标签列表
+- {"answer": "正在扫描各标签的内存与资源占用。", "lookup": {"scanPerf": true}} 扫描各标签的内存与资源占用，拿到重量分、浪费分、JS 堆、DOM 节点数、图片位图体积。用户问"哪些标签吃内存""哪个页面最重""浏览器为什么这么卡""该关掉哪些最划算"时用这个——**不要凭标题猜测占用，标题看不出来一个页面有多重**
 
 判断准则：
 - **只要你在 answer 里说了要做某件事，就必须同时给出对应的 action。绝对不能只说不做**——用户看不到你的想法，只能看到实际发生的事。如果你做不到，就在 answer 里直接说做不到和原因，不要假装要去做。
@@ -182,6 +182,14 @@ function extractJsonObject(text: string): unknown | null {
     }
   }
   return null
+}
+
+/**
+ * 只有空白或不可见字符的文本。模型偶尔会返回这种「看着有内容其实什么都没有」的消息，
+ * 零宽字符 trim 不掉，得单独认。
+ */
+function isBlank(text: string | null | undefined): text is null | undefined | '' {
+  return !text || text.replace(/[\p{Cf}\p{Zs}]/gu, '').trim() === ''
 }
 
 /**
@@ -542,15 +550,22 @@ async function callModel(
     if (!response.ok && (response.status === 400 || response.status === 422)) {
       response = await post(false)
     }
+    let data = response.ok ? await response.json() : null
+
+    // 模型偶尔只吐一串空白或零宽字符。JSON 模式下原样重试基本还是空白，
+    // 去掉 response_format 再问一次，让它用普通文本回答
+    if (response.ok && isBlank(data?.choices?.[0]?.message?.content)) {
+      response = await post(false)
+      data = response.ok ? await response.json() : null
+    }
     clearTimeout(timeout)
 
     if (!response.ok) {
       const errText = await response.text()
       return { raw: null, error: `API 返回 ${response.status}: ${errText.slice(0, 120)}` }
     }
-    const data = await response.json()
-    const content = data.choices?.[0]?.message?.content
-    if (!content) return { raw: null, error: 'AI 返回空内容' }
+    const content: string | null | undefined = data?.choices?.[0]?.message?.content
+    if (isBlank(content)) return { raw: null, error: 'AI 返回空内容' }
     return { raw: parseJsonContent(content) }
   } catch (err) {
     clearTimeout(timeout)
@@ -681,6 +696,8 @@ export async function askAssistant(
       { role: 'system', content: `查询结果：\n${found}\n\n现在请正式回答用户，不要再返回 lookup。` },
     ], config)
     if (second.raw) return { data: sanitize(second.raw, tabs) }
+    // 查完资料却没答上来：直接报出来。返回第一轮的结果只会让用户看到一句"正在查"
+    return { data: null, error: second.error }
   }
 
   return { data: reply }
