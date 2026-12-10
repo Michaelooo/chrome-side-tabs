@@ -81,6 +81,8 @@ export default function ToolsPanel() {
 
   useEffect(() => {
     document.documentElement.classList.toggle('light', theme === 'light')
+    // 独立页里根节点只占中间那一列，两侧的空白得跟着主题走，否则深色下是两条白边
+    if (STANDALONE) document.body.style.background = 'var(--t-bg)'
     if (themeLoaded.current) chrome.storage.local.set({ theme })
   }, [theme])
 
@@ -228,7 +230,8 @@ export default function ToolsPanel() {
       style={{
         background: 'var(--t-bg)',
         color: 'var(--t-text)',
-        ...(STANDALONE ? { maxWidth: 420, margin: '0 auto', borderLeft: '1px solid var(--t-border)', borderRight: '1px solid var(--t-border)' } : {}),
+        // 独立标签页是整屏的，写死 420px 会把大半屏留成空白；跟着窗口宽度走，上限 1080px
+        ...(STANDALONE ? { maxWidth: 1080, margin: '0 auto' } : {}),
       }}
     >
       {/* Header */}
@@ -359,17 +362,22 @@ export default function ToolsPanel() {
         </div>
       )}
 
-      {/* 助手：常驻主体 */}
-      <Assistant
-        embedded
-        seedQuestion={SEED_QUESTION}
-        tabs={tabs}
-        groups={groups}
-        origins={origins}
-        onSelect={handleSelect}
-        onGroup={handleGroupFromAssistant}
-        onChanged={refresh}
-      />
+      {/* 助手：常驻主体。全屏时对话限在可读宽度内，否则一行拉到一千多像素 */}
+      <div
+        className="flex-1 min-h-0 flex flex-col"
+        style={STANDALONE ? { maxWidth: 820, width: '100%', margin: '0 auto' } : undefined}
+      >
+        <Assistant
+          embedded
+          seedQuestion={SEED_QUESTION}
+          tabs={tabs}
+          groups={groups}
+          origins={origins}
+          onSelect={handleSelect}
+          onGroup={handleGroupFromAssistant}
+          onChanged={refresh}
+        />
+      </div>
 
       {cleanupOpen && (
         <CleanupOverlay
