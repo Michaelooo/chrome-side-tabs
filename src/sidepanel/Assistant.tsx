@@ -144,6 +144,8 @@ export default function Assistant({ tabs: windowTabs, groups, origins, onSelect,
   // 侧栏列表只显示当前窗口，但助手必须看到所有窗口的标签，
   // 否则用户在别的窗口开的页面会被当成"不存在"。
   const [tabs, setTabs] = useState<AppTab[]>(windowTabs)
+  /** 操作卡片里被取消勾选的条目，按消息 ID 记。键是「操作序号:标签ID或地址」。默认全选，只记取消的 */
+  const [skipped, setSkipped] = useState<Record<string, string[]>>({})
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
 
@@ -370,6 +372,28 @@ export default function Assistant({ tabs: windowTabs, groups, origins, onSelect,
     if (granted && msg.retryQuestion) send(msg.retryQuestion)
   }
 
+  function toggleTarget(msgId: string, key: string) {
+    setSkipped(prev => {
+      const cur = prev[msgId] ?? []
+      return { ...prev, [msgId]: cur.includes(key) ? cur.filter(k => k !== key) : [...cur, key] }
+    })
+  }
+
+  /** 卡片里这条操作去掉没勾的条目；一个都不剩就返回 null */
+  function pickedAction(action: AssistantAction, index: number, msgId: string): AssistantAction | null {
+    const drop = skipped[msgId] ?? []
+    if ('tabIds' in action) {
+      const tabIds = action.tabIds.filter(id => !drop.includes(`${index}:${id}`))
+      return tabIds.length ? { ...action, tabIds } : null
+    }
+    if ('urls' in action) {
+      const urls = action.urls.filter(url => !drop.includes(`${index}:${url}`))
+      return urls.length ? { ...action, urls } : null
+    }
+    // 恢复关闭的页面没有可列的条目，整条操作一个勾
+    return drop.includes(`${index}:`) ? null : action
+  }
+
   async function confirm(msgId: string, actions: AssistantAction[]) {
     // 分屏要屏幕信息、导书签要书签权限，缺了先申请（这里也在点击手势里）
     const needed = [...new Set(actions.flatMap(permissionsForAction))]
@@ -391,6 +415,8 @@ export default function Assistant({ tabs: windowTabs, groups, origins, onSelect,
       setMessages(prev => prev.map(m => m.id === msgId
         ? {
             ...m,
+            // 只留真正执行了的那几条，没勾的从此不在卡片里
+            actions,
             done: true,
             shots: result.shots.length ? result.shots : m.shots,
             notes: result.notes.length ? result.notes : ['已完成'],
@@ -425,6 +451,8 @@ export default function Assistant({ tabs: windowTabs, groups, origins, onSelect,
       </button>
     )
   }
+
+  const tabById = new Map(tabs.map(t => [t.id, t]))
 
   const panel = (
     <div
@@ -574,6 +602,19 @@ export default function Assistant({ tabs: windowTabs, groups, origins, onSelect,
                     <div className="mt-2 rounded" style={{ border: '1px solid var(--t-border)' }}>
                       {m.actions.map((action, i) => {
                         const warning = actionWarning(action)
+                        const drop = skipped[m.id] ?? []
+                        const picked = pickedAction(action, i, m.id)
+                        // 动手前得看得见动的是哪几个标签，每个标签自己一个勾
+                        const rows: Array<{ key: string; tab?: AppTab; url?: string }> = 'tabIds' in action
+                          ? action.tabIds
+                              .map(id => ({ key: `${i}:${id}`, tab: tabById.get(id) }))
+                              .filter((row): row is { key: string; tab: AppTab } => !!row.tab)
+                          : 'urls' in action
+                            ? action.urls.map(url => ({ key: `${i}:${url}`, url }))
+                            : []
+                        const total = 'tabIds' in action ? action.tabIds.length : 'urls' in action ? action.urls.length : action.sessionIds.length
+                        const unit = 'tabIds' in action ? '个标签' : 'urls' in action ? '个地址' : '个页面'
+                        const pickedCount = !picked ? 0 : 'tabIds' in picked ? picked.tabIds.length : 'urls' in picked ? picked.urls.length : 1
                         return (
                           <div
                             key={i}
@@ -584,15 +625,62 @@ export default function Assistant({ tabs: windowTabs, groups, origins, onSelect,
                               className="text-[10px] flex items-center gap-1.5"
                               style={{ color: DESTRUCTIVE_ACTIONS.has(action.action) ? '#ef4444' : 'var(--t-text-secondary)' }}
                             >
+                              {/* 恢复关闭的页面没有可列的条目，整条操作一个勾 */}
+                              {rows.length === 0 && !m.done && (
+                                <input
+                                  type="checkbox"
+                                  checked={!drop.includes(`${i}:`)}
+                                  onChange={() => toggleTarget(m.id, `${i}:`)}
+                                  className="shrink-0"
+                                />
+                              )}
                               <span className="font-medium">{actionSummary(action)}</span>
                               <span style={{ color: 'var(--t-text-faint)' }}>
-                                {'tabIds' in action
-                                  ? `${action.tabIds.length} 个标签`
-                                  : 'sessionIds' in action
-                                    ? `${action.sessionIds.length} 个页面`
-                                    : 'urls' in action ? `${action.urls.length} 个地址` : ''}
+                                {pickedCount === total ? `${total} ${unit}` : `已选 ${pickedCount} / ${total} ${unit}`}
                               </span>
                             </div>
+                            {rows.length > 0 && (
+                              <div className="mt-1 max-h-28 overflow-y-auto">
+                                {rows.map(row => {
+                                  const off = drop.includes(row.key)
+                                  const inner = (
+                                    <>
+                                      {row.tab && (row.tab.favIconUrl
+                                        ? <img src={row.tab.favIconUrl} alt="" className="w-3 h-3 shrink-0 rounded-sm" />
+                                        : <div className="w-3 h-3 shrink-0 rounded-sm" style={{ background: 'var(--t-border)' }} />)}
+                                      <span className="min-w-0 truncate" style={{ color: 'var(--t-text-muted)' }}>
+                                        {row.tab ? row.tab.title || row.tab.url : row.url}
+                                      </span>
+                                    </>
+                                  )
+                                  if (m.done) {
+                                    return (
+                                      <div key={row.key} className="flex items-center gap-1.5 py-0.5 px-1" title={row.tab?.url ?? row.url}>
+                                        {inner}
+                                      </div>
+                                    )
+                                  }
+                                  return (
+                                    <label
+                                      key={row.key}
+                                      className="flex items-center gap-1.5 py-0.5 px-1 rounded cursor-pointer"
+                                      style={{ opacity: off ? 0.45 : 1 }}
+                                      title={row.tab?.url ?? row.url}
+                                      onMouseEnter={e => (e.currentTarget.style.background = 'var(--t-bg-hover)')}
+                                      onMouseLeave={e => (e.currentTarget.style.background = '')}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={!off}
+                                        onChange={() => toggleTarget(m.id, row.key)}
+                                        className="shrink-0"
+                                      />
+                                      {inner}
+                                    </label>
+                                  )
+                                })}
+                              </div>
+                            )}
                             {/* 有副作用的操作把风险摊开说，但不拦着不让做 */}
                             {warning && (
                               <div className="mt-1 text-[9px] leading-relaxed" style={{ color: '#d08a4a' }}>
@@ -614,11 +702,11 @@ export default function Assistant({ tabs: windowTabs, groups, origins, onSelect,
                           <button
                             className="px-3 py-1 rounded text-[10px] font-medium disabled:opacity-40"
                             style={{
-                              background: m.actions.some(a => DESTRUCTIVE_ACTIONS.has(a.action)) ? '#ef4444' : '#6366f1',
+                              background: m.actions.some((a, i) => DESTRUCTIVE_ACTIONS.has(a.action) && pickedAction(a, i, m.id)) ? '#ef4444' : '#6366f1',
                               color: '#fff',
                             }}
-                            disabled={busy}
-                            onClick={() => confirm(m.id, m.actions!)}
+                            disabled={busy || !m.actions.some((a, i) => pickedAction(a, i, m.id))}
+                            onClick={() => confirm(m.id, m.actions!.flatMap((a, i) => pickedAction(a, i, m.id) ?? []))}
                           >
                             执行
                           </button>
