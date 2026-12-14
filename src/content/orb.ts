@@ -14,10 +14,9 @@ import { storage } from '../lib/storage'
 // 用户已经开着原生垂直标签栏了，再来一根贴边全高的栏就是横向被吃两次。
 //
 // 把手本身是「线头」：静止时只有一条贴边的渐变线，鼠标靠近才探出头；
-// 点开时探出去的那个头飞出去长成面板，关上时面板缩回来、吸进线头。
+// 点开时面板从线头方向轻弹出现，关上时沿同一路径轻收淡出。
 
 type PanelOrigin = 'handle' | 'center'
-type Rect = { left: number; top: number; width: number; height: number }
 
 /** 静止时只有一条贴边的渐变线 */
 const THREAD_W = 3
@@ -45,11 +44,11 @@ const EDGE_PAD = 8
 const PANEL_GAP = 16
 const MAX_W = 360
 const MAX_H = 520
-/** 替身飞行、以及面板本体淡入的时长 */
-const FLY_MS = 360
+/** 面板开合动效时长，以及首次创建 iframe 等待首帧就绪的兜底超时 */
+const OPEN_FADE_MS = 200
+const OPEN_MOVE_MS = 240
 const FADE_MS = 160
-const PILL_RADIUS = '0 13px 13px 0'
-const PANEL_RADIUS = '14px'
+const READY_FALLBACK_MS = 400
 const PANEL_LOOK =
   'border-radius: 14px; background: #1c1c1c;' +
   'box-shadow: 0 0 0 1px rgba(255,255,255,0.08), 0 20px 60px rgba(0,0,0,0.55);'
@@ -63,11 +62,11 @@ const SPRING = 'linear(0, 0.063 4%, 0.209 8%, 0.385 12%, 0.559 16%, 0.710 20%, 0
 let host: HTMLDivElement | null = null
 let shadow: ShadowRoot | null = null
 let handle: HTMLButtonElement | null = null
-/** 按手上真正画出来的那块：静止时是一条线，探出头是个胶囊 */
-let pill: HTMLSpanElement | null = null
 let frame: HTMLIFrameElement | null = null
-/** 飞行替身：把手开合时在线头和面板之间飞的那块深色卡片 */
-let ghost: HTMLDivElement | null = null
+let frameReady = false
+let readyTimer: ReturnType<typeof setTimeout> | null = null
+let pendingOrigin: PanelOrigin | null = null
+let themeReady: Promise<void> | null = null
 let whoami: WhoAmI | null = null
 /** 把手垂直位置，视口高度的比例。默认中部，见文件头的选址说明 */
 let orbTop = 0.5
@@ -190,34 +189,45 @@ const STYLE = `
   /* iframe 有浏览器默认的 2px 凹槽边框，不归零的话浅色面板四周会多出一圈「左上深、右下浅」的边 */
   border: 0;
   ${PANEL_LOOK}
-  opacity: 0; pointer-events: auto;
+  opacity: 0; pointer-events: none;
   /* 收起后要彻底不可交互，但 iframe 得留着。visibility 延到过渡结束再切，
      展开时立即切——不然淡出还没跑完就先消失了 */
   visibility: hidden;
   transition: opacity 220ms ${SPRING}, transform 220ms ${SPRING}, visibility 0s 220ms;
 }
 .panel[data-in="1"] {
-  opacity: 1; visibility: visible;
+  opacity: 1; visibility: visible; pointer-events: auto;
   transition: opacity 220ms ${SPRING}, transform 220ms ${SPRING}, visibility 0s;
 }
-/* 把手点开的：面板本体不位移，飞出去的动作交给替身，本体只等替身长到位后淡入 */
-.panel[data-origin="handle"] { transform: none; transition: opacity ${FADE_MS}ms ease-out, visibility 0s; }
+/* 把手点开的：真实面板单层开合，只动 transform 和 opacity，不改 iframe 尺寸也不盖空白替身 */
+.panel[data-origin="handle"] {
+  transform-origin: left var(--oy, 50%);
+  transition: opacity ${FADE_MS}ms ease-out, visibility 0s;
+}
 /* 快捷键召唤的：居中偏上缩放弹出 */
 .panel[data-origin="center"] { transform: translateX(-50%) scale(0.96); }
 .panel[data-origin="center"][data-in="1"] { transform: translateX(-50%) scale(1); }
 
-/* 飞行替身。盖在面板上面，pointer-events 关掉免得飞的过程挡住面板里的点击 */
-.ghost {
-  position: absolute; z-index: 1; display: none;
-  ${PANEL_LOOK}
-  pointer-events: none;
+@media (prefers-reduced-motion: no-preference) {
+  .panel[data-origin="handle"]:not([data-in]) {
+    transform: translateX(-12px) scale(.95);
+    transition: opacity ${FADE_MS}ms ease-out, transform ${FADE_MS}ms ease-in, visibility 0s ${FADE_MS}ms;
+  }
+  .panel[data-origin="handle"][data-in="1"] {
+    transform: none;
+    transition: opacity ${OPEN_FADE_MS}ms ease-out, transform ${OPEN_MOVE_MS}ms ${SPRING}, visibility 0s;
+  }
 }
-.ghost[data-on="1"] { display: block; }
 
-/* 浅色面板：底色跟面板自己的底色一致，阴影换成轻的。
-   上面那套（深色底 + 60px 重投影）是给深色卡片调的：浅色面板前会先飞出一块黑的再变浅，
-   投影压在浅色页面上也发黑。深色面板保持原样。 */
-.panel[data-light], .ghost[data-light] {
+/* 首次加载预热态：保持 visibility:visible 让跨站 iframe 正常提交首帧，同时 opacity:0 不可见不挡点击 */
+.panel[data-origin="handle"][data-priming="1"],
+.panel[data-origin="center"][data-priming="1"] {
+  visibility: visible;
+  transition: none;
+}
+
+/* 浅色面板：底色跟面板自己的底色一致，阴影换成轻的，深色面板保持原样。 */
+.panel[data-light] {
   background: #f7f7f8;
   box-shadow: 0 0 0 1px rgba(0,0,0,0.08), 0 12px 32px rgba(0,0,0,0.18);
 }
@@ -260,7 +270,6 @@ function mount() {
   // 不在这写快捷键：它可能被用户改过，写死就成了假话。真实绑定在设置页里显示
   handle.title = 'Sift — AI 整理标签（可上下拖动）'
   handle.innerHTML = `<span class="pill">${MARK}</span>`
-  pill = handle.querySelector('.pill')
   handle.style.top = `${orbTop * 100}%`
   handle.addEventListener('click', e => {
     e.stopPropagation()
@@ -273,13 +282,8 @@ function mount() {
   handle.addEventListener('pointerleave', () => { launched = false })
   shadow.appendChild(handle)
 
-  ghost = document.createElement('div')
-  ghost.className = 'ghost'
-  applyPanelTheme()
-  shadow.appendChild(ghost)
-
-  // 面板的主题存在 storage 里，替身和面板底色要跟着走。读一次，之后听变更
-  chrome.storage.local.get('theme')
+  // 面板的主题存在 storage 里，iframe 底色、阴影和初始 URL 参数要跟着走。读一次，之后听变更
+  themeReady = chrome.storage.local.get('theme')
     .then(({ theme }) => applyPanelTheme(typeof theme === 'string' ? theme : undefined))
     .catch(() => { /* 扩展上下文失效 */ })
   chrome.storage.onChanged.addListener(onThemeChanged)
@@ -296,11 +300,14 @@ function mount() {
 
 function unmount() {
   closePanel()
-  // 切回侧栏形态是真的要走了，这时才销毁 iframe。正在飞的替身也一并叫停
-  for (const a of ghost?.getAnimations() ?? []) a.cancel()
+  clearReadyTimer()
+  // 切回侧栏形态是真的要走了，这时才销毁 iframe
   chrome.storage.onChanged.removeListener(onThemeChanged)
   frame?.remove()
   frame = null
+  frameReady = false
+  pendingOrigin = null
+  themeReady = null
   document.removeEventListener('click', onDocClick, true)
   document.removeEventListener('keydown', onKeyDown, true)
   document.removeEventListener('pointermove', onDocPointerMove)
@@ -311,8 +318,6 @@ function unmount() {
   host = null
   shadow = null
   handle = null
-  pill = null
-  ghost = null
 }
 
 // --- 探头 ---
@@ -441,13 +446,16 @@ async function openPanel(origin: PanelOrigin) {
 
   opening = true
   try {
-    // whoami 只用于锁定窗口；取不到时也要先把面板打开，面板可自行回退到当前窗口。
-    if (!whoami) {
-      try {
-        whoami = await chrome.runtime.sendMessage({ type: 'side-tabs:whoami' })
-      } catch {
-        whoami = {}
-      }
+    // whoami 只用于锁定窗口；顺便等初始 theme 读完，避免首帧 URL 漏掉浅色主题导致闪色。
+    if (!whoami || panelTheme === undefined) {
+      await Promise.all([
+        !whoami
+          ? chrome.runtime.sendMessage({ type: 'side-tabs:whoami' })
+              .then(res => { whoami = res })
+              .catch(() => { whoami = {} })
+          : null,
+        themeReady,
+      ])
     }
 
     if (!shadow || frame || panelOpen) return
@@ -455,6 +463,7 @@ async function openPanel(origin: PanelOrigin) {
     const url = new URL(ORB_URL)
     if (whoami?.windowId != null) url.searchParams.set('windowId', String(whoami.windowId))
     if (whoami?.tabId != null) url.searchParams.set('tabId', String(whoami.tabId))
+    url.searchParams.set('theme', panelTheme === 'light' ? 'light' : 'dark')
 
     frame = document.createElement('iframe')
     frame.className = 'panel'
@@ -471,131 +480,68 @@ async function openPanel(origin: PanelOrigin) {
   }
 }
 
-/** 面板怎么出场：把手点开的从线头里飞出去，快捷键召唤的原地弹出 */
+/** 面板怎么出场：首次打开等首帧就绪后单层入场，之后直接从对应入口弹出 */
 function unfold(origin: PanelOrigin) {
   if (!frame) return
-  if (origin === 'handle' && !reduceMotion()) {
-    fly('open')
+  if (!frameReady) {
+    layoutPanel(frame, origin)
+    frame.setAttribute('data-priming', '1')
+    pendingOrigin = origin
+    clearReadyTimer()
+    readyTimer = setTimeout(onFrameReady, READY_FALLBACK_MS)
     return
   }
-  launched = false
+  // 刚开始收起就又点开，直接从当前状态反向过渡回去。
+  if (origin === 'handle' && frame.dataset.origin === 'handle' && getComputedStyle(frame).visibility === 'visible') {
+    frame.setAttribute('data-in', '1')
+    return
+  }
   layoutPanel(frame, origin)
+  tuckHandleIfLaunched(origin)
   // 下一帧再加 data-in，否则初始态和终态在同一帧，过渡不会跑
-  requestAnimationFrame(() => frame?.setAttribute('data-in', '1'))
+  const el = frame
+  requestAnimationFrame(() => {
+    if (panelOpen && frame === el && el.dataset.origin === origin) el.setAttribute('data-in', '1')
+  })
 }
 
-/**
- * 把手开合走「飞出去 / 收回来」：一块替身在线头和面板之间飞，面板本体等替身长到位才淡入。
- * 动的是替身而不是 iframe 本身：iframe 的尺寸一变，里面的内容就跟着重排，飞的过程会糊成一片。
- */
-function fly(dir: 'open' | 'close') {
-  const g = ghost
-  if (!g || !frame) return
-
-  // 线头此刻是线还是胶囊，要在打断探之前先看：面板是从它现在这个样子长出去 / 缩回它现在这个样子
-  const bloomed = pillBloomed()
-  const h = bloomed ? PILL_H : THREAD_H
-  const pillBox: Rect = {
-    left: 0,
-    top: orbTop * window.innerHeight - h / 2,
-    width: bloomed ? PILL_W : THREAD_W,
-    height: h,
+function onFrameReady() {
+  if (frameReady) return
+  clearReadyTimer()
+  frameReady = true
+  if (!panelOpen || !frame) {
+    pendingOrigin = null
+    return
   }
-  const panelBox = layoutPanel(frame, 'handle')
-  const [from, to] = dir === 'open' ? [pillBox, panelBox] : [panelBox, pillBox]
-  const [r0, r1] = dir === 'open' ? [PILL_RADIUS, PANEL_RADIUS] : [PANEL_RADIUS, PILL_RADIUS]
+  const origin = pendingOrigin ?? ((frame.dataset.origin as PanelOrigin) || 'handle')
+  pendingOrigin = null
+  frame.removeAttribute('data-priming')
+  tuckHandleIfLaunched(origin)
+  frame.setAttribute('data-in', '1')
+}
 
-  if (dir === 'open') {
-    // 替身已经替它飞出去了，线头自己缩回去——但只有鼠标正停在线头上才需要压住探头：
-    // 那之后不会有 pointermove，得靠「鼠标离开线头」来解除。
-    // 工具栏图标点开的时候鼠标不在这儿，硬压就再也等不到解除的那一天。
+function clearReadyTimer() {
+  if (readyTimer == null) return
+  clearTimeout(readyTimer)
+  readyTimer = null
+}
+
+function tuckHandleIfLaunched(origin: PanelOrigin) {
+  if (origin === 'handle' && !reduceMotion()) {
+    // 只有鼠标正停在线头上才需要压住探头，等鼠标离开再恢复。
     launched = handle?.matches(':hover') === true
     setNear(0)
   } else {
-    // 面板本体在替身底下淡出；收回去之后线头才有「靠近」可言
-    frame.removeAttribute('data-in')
     launched = false
   }
-
-  // 半路改主意：替身接着从它此刻待的地方往回飞，不是瞬移回起点。
-  // 先读位置再清动画：替身上挂着的动画不管是这一趟的还是上一趟没收干净的，一并作废，
-  // 不然每开一次面板就多留一个播完的动画挂在替身上。
-  const cur = g.hasAttribute('data-on') ? rectOf(g) : from
-  for (const a of g.getAnimations()) a.cancel()
-  g.setAttribute('data-on', '1')
-  Object.assign(g.style, {
-    left: `${cur.left}px`,
-    top: `${cur.top}px`,
-    width: `${cur.width}px`,
-    height: `${cur.height}px`,
-  })
-
-  const flight = g.animate(
-    dir === 'open'
-      ? [
-          keyOf(cur, { opacity: 1, borderRadius: r0, easing: SPRING }),
-          keyOf(to, { opacity: 1, borderRadius: r1 }),
-        ]
-      : [
-          keyOf(cur, { opacity: 0, borderRadius: r0, easing: 'ease-out' }),
-          keyOf(cur, { opacity: 1, offset: 0.14, borderRadius: r0, easing: SPRING }),
-          keyOf(to, { opacity: 1, borderRadius: r1 }),
-        ],
-    { duration: FLY_MS, fill: 'forwards' },
-  )
-
-  flight.finished
-    .then(async () => {
-      if (dir === 'close') return
-      // 替身长到位了：面板本体在它底下淡入，替身同步让位
-      frame?.setAttribute('data-in', '1')
-      const fade = g.animate([{ opacity: 1 }, { opacity: 0 }], { duration: FADE_MS, fill: 'forwards' })
-      await fade.finished
-    })
-    .then(() => {
-      if (dir === 'close') {
-        // 收回去时线头被撑一下再弹回，像真的咽下去了什么东西
-        pill?.animate([{ scale: '0.7 1.3' }, { scale: '1' }], { duration: 420, easing: SPRING })
-      }
-      g.removeAttribute('data-on')
-      for (const a of g.getAnimations()) a.cancel()
-    }, () => { /* 被下一次开合打断，这一趟作废 */ })
-}
-
-/** 替身此刻在哪儿。只在开合的那一下读，平时不碰布局 */
-function rectOf(el: HTMLElement): Rect {
-  const cs = getComputedStyle(el)
-  return {
-    left: parseFloat(cs.left),
-    top: parseFloat(cs.top),
-    width: parseFloat(cs.width),
-    height: parseFloat(cs.height),
-  }
-}
-
-/** 矩形转 WAAPI 关键帧。长度必须带单位：WAAPI 不像 CSS 那样给纯数字补 px，不带单位的会被当成非法值丢掉 */
-function keyOf(r: Rect, extra: Keyframe): Keyframe {
-  return {
-    left: `${r.left}px`,
-    top: `${r.top}px`,
-    width: `${r.width}px`,
-    height: `${r.height}px`,
-    ...extra,
-  }
-}
-
-/** 线头此刻是线还是胶囊。跟 CSS 里 --p 的三个来源一一对应，免得替身从一个跟线头不一样大的地方起飞 */
-function pillBloomed(): boolean {
-  return near > 0.5 || handle?.matches(':focus-visible') === true || matchMedia('(hover: none)').matches
 }
 
 const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 
-/** 尺寸和位置每次展开都重算：窗口可能被缩放过，入口也可能换了。顺手把矩形返回给替身用 */
-function layoutPanel(el: HTMLIFrameElement, origin: PanelOrigin): Rect {
+/** 尺寸和位置每次展开都重算：窗口可能被缩放过，入口也可能换了 */
+function layoutPanel(el: HTMLIFrameElement, origin: PanelOrigin) {
   const width = Math.min(MAX_W, window.innerWidth - PANEL_GAP - 20)
   const height = Math.min(MAX_H, window.innerHeight - 80)
-  let left: number
   let top: number
 
   el.dataset.origin = origin
@@ -604,19 +550,18 @@ function layoutPanel(el: HTMLIFrameElement, origin: PanelOrigin): Rect {
 
   if (origin === 'handle') {
     // 以把手为中心展开，保持「从把手旁边长出来」的锚定感；贴边时夹回视口内
-    left = PANEL_GAP
     const centered = orbTop * window.innerHeight - height / 2
     const maxTop = Math.max(24, window.innerHeight - height - 24)
     top = Math.min(maxTop, Math.max(24, centered))
+    const oy = Math.max(16, Math.min(height - 16, orbTop * window.innerHeight - top))
     el.style.left = `${PANEL_GAP}px`
+    el.style.setProperty('--oy', `${Math.round(oy)}px`)
   } else {
     // 居中偏上：整屏正中会显得沉，偏上一点更像被召唤出来的
-    left = window.innerWidth / 2
     top = Math.max(24, (window.innerHeight - height) * 0.32)
     el.style.left = '50%'
   }
   el.style.top = `${top}px`
-  return { left, top, width, height }
 }
 
 /** 面板藏起来时别再跟着标签事件空转——这个扩展自己就是管标签开销的 */
@@ -625,7 +570,7 @@ function tellPanel(payload: { visible: boolean }) {
 }
 
 /**
- * 面板是深色还是浅色由面板自己定，存在 storage 的 theme 里。替身和 iframe 的底色、阴影要跟它一致。
+ * 面板是深色还是浅色由面板自己定，存在 storage 的 theme 里。iframe 的底色、阴影要跟它一致。
  * 主题标在闭合 shadow 里的元素上，不挂在宿主节点上：宿主是页面看得见的，没必要把用户的主题设置漏给页面。
  */
 let panelTheme: string | undefined
@@ -634,7 +579,6 @@ function applyPanelTheme(theme: string | undefined = panelTheme) {
   panelTheme = theme
   const light = theme === 'light'
   frame?.toggleAttribute('data-light', light)
-  ghost?.toggleAttribute('data-light', light)
 }
 
 function onThemeChanged(changes: Record<string, chrome.storage.StorageChange>, area: string) {
@@ -643,21 +587,25 @@ function onThemeChanged(changes: Record<string, chrome.storage.StorageChange>, a
 }
 
 function closePanel() {
-  if (!frame) return
+  if (!frame || !panelOpen) return
   panelOpen = false
+  launched = false
+  pendingOrigin = null
+  clearReadyTimer()
+  frame.removeAttribute('data-priming')
+  frame.removeAttribute('data-in')
   handle?.removeAttribute('data-open')
   handle?.removeAttribute('data-busy')
   tellPanel({ visible: false })
-  if (frame.dataset.origin === 'handle' && !reduceMotion()) fly('close')
-  else frame.removeAttribute('data-in')
 }
 
-// 面板是 iframe，里面的事件出不来，收起和忙碌状态都得它自己喊
+// 面板是 iframe，里面的事件出不来，首帧就绪、收起和忙碌状态都得它自己喊
 window.addEventListener('message', e => {
   if (e.origin !== EXT_ORIGIN) return
   if (!frame || e.source !== frame.contentWindow) return
   if (e.data?.source !== 'side-tabs') return
 
+  if (e.data.type === 'ready') onFrameReady()
   if (e.data.type === 'close') closePanel()
   // 整理跑起来时让横杠排序，面板外面也看得出在干活
   if (e.data.type === 'busy') {

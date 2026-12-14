@@ -47,6 +47,15 @@
   --t-header-bg: #f7f7f8;
 }
 
+/* 浮层 iframe 根背景与 color-scheme：避免跨站 iframe 在首帧挂载前露出默认白画布 */
+html.sift-orb, html.sift-orb body {
+  background: var(--t-bg);
+  color-scheme: dark;
+}
+html.sift-orb.light, html.sift-orb.light body {
+  color-scheme: light;
+}
+
 /* 关闭标签时的泡泡/星星迸发彩蛋 */
 @keyframes tab-burst {
   0% { transform: translate(0, 0) scale(0.3); opacity: 1; }

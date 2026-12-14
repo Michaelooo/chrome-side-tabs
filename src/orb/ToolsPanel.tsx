@@ -17,6 +17,7 @@ import StashDrawer from '../panels/StashDrawer'
 
 const params = new URLSearchParams(location.search)
 const STANDALONE = params.get('standalone') === '1'
+const INITIAL_THEME: 'dark' | 'light' = params.get('theme') === 'light' ? 'light' : 'dark'
 /** 性能页的「让 AI 分析」把问题直接带过来，打开就开问 */
 const SEED_QUESTION = params.get('ask') ?? undefined
 
@@ -48,7 +49,7 @@ export default function ToolsPanel() {
   const [groups, setGroups] = useState<VirtualGroup[]>([])
   const [origins, setOrigins] = useState<Record<number, TabOrigin>>({})
   const [stashCount, setStashCount] = useState(0)
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark')
+  const [theme, setTheme] = useState<'dark' | 'light'>(INITIAL_THEME)
   const [grouping, setGrouping] = useState(false)
   const [status, setStatus] = useState<string | null>(null)
   const [cleanupOpen, setCleanupOpen] = useState(false)
@@ -85,6 +86,23 @@ export default function ToolsPanel() {
     if (STANDALONE) document.body.style.background = 'var(--t-bg)'
     if (themeLoaded.current) chrome.storage.local.set({ theme })
   }, [theme])
+
+  // 首帧挂载并提交绘制后通知宿主，避免宿主在 iframe 尚未画完时提前展开露出白屏
+  useEffect(() => {
+    if (STANDALONE) return
+    let cancelled = false
+    let raf2 = 0
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        if (!cancelled) window.parent.postMessage({ source: 'side-tabs', type: 'ready' }, '*')
+      })
+    })
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(raf1)
+      cancelAnimationFrame(raf2)
+    }
+  }, [])
 
   const refresh = useCallback(async () => {
     if (windowId == null) return

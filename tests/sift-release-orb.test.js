@@ -119,9 +119,116 @@ it('retains the mounted iframe across generated close and reopen sequences (8239
     }), { numRuns: 15 })
   } finally {
     removals.disconnect()
-    const ghost = shadow.querySelector('.ghost')
-    ghost.getAnimations = () => []
     receive({ type: 'side-tabs:mode', mode: 'sidepanel' })
+  }
+})
+
+it('opens the real iframe without a ghost layer, passes theme, and waits for ready on first open', async () => {
+  vi.resetModules()
+  const onMessage = event()
+  vi.stubGlobal('chrome', {
+    runtime: {
+      onMessage, getURL: path => 'https://extension.example/' + path,
+      sendMessage: vi.fn(async () => ({ windowId: 3, tabId: 5 })),
+    },
+    storage: { local: { get: async () => ({ theme: 'light' }), set: async () => {} }, onChanged: event() },
+  })
+  vi.stubGlobal('matchMedia', () => ({ matches: false }))
+  vi.stubGlobal('requestAnimationFrame', fn => { fn(0); return 1 })
+  const attach = vi.spyOn(Element.prototype, 'attachShadow')
+  await import('../src/content/orb')
+  const shadow = attach.mock.results[0].value
+  const receive = onMessage.addListener.mock.calls[0][0]
+  try {
+    expect(shadow.querySelector('.ghost')).toBeNull()
+    receive({ type: 'side-tabs:toggle', origin: 'handle' })
+    await vi.waitFor(() => expect(shadow.querySelector('iframe')).toBeTruthy())
+    const frame = shadow.querySelector('iframe')
+    expect(new URL(frame.src).searchParams.get('theme')).toBe('light')
+    // 首帧未就绪前先隐藏预热，避免展示未绘制的白屏
+    expect(frame.getAttribute('data-priming')).toBe('1')
+    expect(frame.hasAttribute('data-in')).toBe(false)
+
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://extension.example',
+      source: frame.contentWindow,
+      data: { source: 'side-tabs', type: 'ready' },
+    }))
+    expect(frame.hasAttribute('data-priming')).toBe(false)
+    expect(frame.getAttribute('data-in')).toBe('1')
+
+    // 二次打开不再等待 ready，直接展开真实面板
+    receive({ type: 'side-tabs:toggle', origin: 'handle' })
+    expect(frame.hasAttribute('data-in')).toBe(false)
+    receive({ type: 'side-tabs:toggle', origin: 'handle' })
+    expect(frame.hasAttribute('data-priming')).toBe(false)
+    expect(frame.getAttribute('data-in')).toBe('1')
+  } finally {
+    receive({ type: 'side-tabs:mode', mode: 'sidepanel' })
+  }
+})
+
+it('reveals the iframe after the fallback timeout if ready never arrives', async () => {
+  vi.resetModules()
+  vi.useFakeTimers()
+  const onMessage = event()
+  vi.stubGlobal('chrome', {
+    runtime: {
+      onMessage, getURL: path => 'https://extension.example/' + path,
+      sendMessage: vi.fn(async () => ({ windowId: 3, tabId: 5 })),
+    },
+    storage: storage(),
+  })
+  vi.stubGlobal('matchMedia', () => ({ matches: false }))
+  vi.stubGlobal('requestAnimationFrame', fn => { fn(0); return 1 })
+  const attach = vi.spyOn(Element.prototype, 'attachShadow')
+  await import('../src/content/orb')
+  await Promise.resolve()
+  const shadow = attach.mock.results[0].value
+  const receive = onMessage.addListener.mock.calls[0][0]
+  try {
+    receive({ type: 'side-tabs:toggle', origin: 'handle' })
+    await vi.advanceTimersByTimeAsync(10)
+    const frame = shadow.querySelector('iframe')
+    expect(frame).toBeTruthy()
+    expect(frame.getAttribute('data-priming')).toBe('1')
+    expect(frame.hasAttribute('data-in')).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(500)
+    expect(frame.hasAttribute('data-priming')).toBe(false)
+    expect(frame.getAttribute('data-in')).toBe('1')
+  } finally {
+    receive({ type: 'side-tabs:mode', mode: 'sidepanel' })
+  }
+})
+
+it('applies initial theme from URL before storage resolves and signals ready after paint', async () => {
+  vi.resetModules()
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const tabs = Object.fromEntries(['onCreated', 'onRemoved', 'onUpdated', 'onAttached', 'onDetached'].map(name => [name, event()]))
+  const never = new Promise(() => {})
+  vi.stubGlobal('chrome', {
+    tabs,
+    storage: { local: { get: () => never, set: async () => {} }, onChanged: event() },
+    windows: { getCurrent: async () => ({ id: tab.windowId }) },
+  })
+  vi.stubGlobal('requestAnimationFrame', fn => { fn(0); return 1 })
+  const postMessage = vi.spyOn(window, 'postMessage').mockImplementation(() => {})
+  queryTabsInWindow.mockReset().mockResolvedValue([])
+  window.history.replaceState({}, '', '/orb.html?theme=light')
+  document.documentElement.classList.remove('light')
+  const { default: FreshToolsPanel } = await import('../src/orb/ToolsPanel')
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(createElement(FreshToolsPanel)))
+    expect(document.documentElement.classList.contains('light')).toBe(true)
+    expect(postMessage).toHaveBeenCalledWith({ source: 'side-tabs', type: 'ready' }, '*')
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    document.documentElement.classList.remove('light')
+    window.history.replaceState({}, '', '/')
   }
 })
 
