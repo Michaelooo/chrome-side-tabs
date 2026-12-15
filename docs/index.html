@@ -5,6 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sift — 替你判断标签的 AI 管家</title>
   <meta name="description" content="Sift 是一个 AI 标签管家。Chrome 原生垂直标签栏负责渲染，Sift 负责判断：语义自动分组、智能清理、对话式整理、归档不丢、性能账单。基于 Manifest V3，数据本地存储。" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Sift — 替你判断标签的 AI 管家" />
+  <meta property="og:description" content="Chrome 原生垂直标签栏负责渲染，Sift 负责判断：语义自动分组、智能清理、对话式整理、归档不丢、性能账单。" />
+  <meta property="og:image" content="https://michaelooo.github.io/chrome-side-tabs/assets/hero-banner.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://michaelooo.github.io/chrome-side-tabs/assets/hero-banner.jpg" />
   <link rel="icon" type="image/svg+xml" href="assets/icon.svg" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -59,7 +65,7 @@
               <div class="browser-omni">sift — AI 标签管家</div>
             </div>
             <div class="browser-body">
-              <img class="shot" src="assets/screenshots/hero.png" alt="Sift 界面" onerror="this.replaceWith(buildMock())" />
+              <img class="shot" src="assets/hero-banner.jpg" alt="Sift 界面展示" onerror="this.replaceWith(buildMock())" />
             </div>
           </div>
         </div>
@@ -76,12 +82,12 @@
         <article class="card" style="--accent:#a855f7">
           <div class="card__icon">✦</div>
           <h3>AI 语义分组</h3>
-          <p>接入 DeepSeek / OpenAI 兼容端点按语义归组。规则先行、缓存复用，只有没见过的标签才送给 AI，省 token 也更快。</p>
+          <p>接入 DeepSeek / OpenAI 兼容端点按项目维度归组（上限 8 组）。规则先行、历史组名参考、Shift 重算与本地聚类兜底，省 token 也更准。</p>
         </article>
         <article class="card" style="--accent:#22d3ee">
           <div class="card__icon">◆</div>
           <h3>可对话的标签助手</h3>
-          <p>「哪些标签在摸鱼」「总结我正在看的页面」「恢复我刚关掉的」——问答与操作一体，改动类操作一律先预览再确认。</p>
+          <p>「哪些标签在摸鱼」「总结我正在看的页面」「恢复我刚关掉的」——问答与操作一体，改动类操作逐条列出标签并支持逐个勾选确认。</p>
         </article>
         <article class="card" style="--accent:#ec4899">
           <div class="card__icon">⧉</div>
@@ -105,8 +111,8 @@
         </article>
         <article class="card" style="--accent:#818cf8">
           <div class="card__icon">⌘</div>
-          <h3>快捷键召唤</h3>
-          <p>面板不常驻，任意页面一个快捷键唤起。常驻挂件有个死结：低调到不烦人，就一定低调到看不见。</p>
+          <h3>快捷键与边缘线头</h3>
+          <p>面板不常驻，任意页面快捷键唤起；左边缘 3px 线头探头支持上下拖动并记住位置，单层阻尼弹簧开合且同步明暗主题。</p>
         </article>
         <article class="card" style="--accent:#eab308">
           <div class="card__icon">☾</div>
